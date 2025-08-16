@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ScreenDrafts → Jellyfin</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div class="container">
+    <h1>ScreenDrafts → Jellyfin</h1>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        <ul class="flashes">
+          {% for category, message in messages %}
+            <li class="flash {{ category }}">{{ message }}</li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+    {% endwith %}
+
+    <form id="mainForm" method="post" action="{{ url_for('dry_run') }}" class="card">
+      <div class="field">
+        <label>Jellyfin Username</label>
+        <input type="text" name="user" id="user" placeholder="e.g., SaintedRogue" value="{{ default_user }}" required>
+      </div>
+      <div class="field">
+        <label>ScreenDrafts Title or URL</label>
+        <input type="text" name="page" id="page" placeholder="e.g., Kidventure or https://screendrafts.fandom.com/wiki/Dinosaurs" required>
+      </div>
+      <div class="grid">
+        <div class="field">
+          <label>Library</label>
+          <input type="text" name="library" id="library" value="{{ default_library }}">
+        </div>
+        <div class="field">
+          <label>Threshold</label>
+          <input type="number" name="threshold" id="threshold" step="0.01" min="0" max="1" value="{{ default_threshold }}">
+        </div>
+        <div class="field checkbox">
+          <label><input type="checkbox" name="reverse" id="reverse"> Reverse (lowest → highest)</label>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="submit">Dry Run</button>
+      </div>
+    </form>
+
+    <section id="previewCard" class="card" style="display:none;">
+      <h2>Preview</h2>
+      <p id="previewTitle" class="muted"></p>
+      <ol id="previewList"></ol>
+      <p id="previewError" class="flash error" style="display:none;"></p>
+    </section>
+
+    <footer>
+      <p class="muted">Set JELLYFIN_URL and JF_KEY as environment variables in the container. Library defaults to "movies" and threshold to 0.66.</p>
+    </footer>
+  </div>
+
+  <script>
+    const pageInput = document.getElementById('page');
+    const previewCard = document.getElementById('previewCard');
+    const previewTitle = document.getElementById('previewTitle');
+    const previewList = document.getElementById('previewList');
+    const previewError = document.getElementById('previewError');
+
+    let debounce;
+    function fetchPreview() {
+      const page = pageInput.value.trim();
+      if (!page) {
+        previewCard.style.display = 'none';
+        previewList.innerHTML = '';
+        previewTitle.textContent = '';
+        previewError.style.display = 'none';
+        return;
+      }
+      const form = new URLSearchParams();
+      form.append('page', page);
+      fetch('{{ url_for("preview") }}', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'},
+        body: form.toString()
+      })
+      .then(r => r.json())
+      .then(data => {
+        if (!data.ok) {
+          previewError.textContent = data.error || 'Failed to load preview.';
+          previewError.style.display = 'block';
+          previewList.innerHTML = '';
+          previewTitle.textContent = '';
+          previewCard.style.display = 'block';
+          return;
+        }
+        previewError.style.display = 'none';
+        previewTitle.textContent = data.episode_title || '';
+        previewList.innerHTML = '';
+        (data.films || []).forEach(f => {
+          const li = document.createElement('li');
+          li.textContent = `#${f.rank} ${f.title}`;
+          previewList.appendChild(li);
+        });
+        previewCard.style.display = 'block';
+      })
+      .catch(err => {
+        previewError.textContent = (err && err.message) || 'Preview request failed.';
+        previewError.style.display = 'block';
+        previewList.innerHTML = '';
+        previewTitle.textContent = '';
+        previewCard.style.display = 'block';
+      });
+    }
+
+    pageInput.addEventListener('input', () => {
+      clearTimeout(debounce);
+      debounce = setTimeout(fetchPreview, 500);
+    });
+    // Trigger once if pre-filled
+    if (pageInput.value.trim()) fetchPreview();
+  </script>
+</body>
+</html>

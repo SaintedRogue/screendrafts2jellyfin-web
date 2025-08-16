@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dry Run — {{ episode_title }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet">
+  <style>
+    .poster { width: 80px; height: 120px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border); }
+    .results-grid { display: grid; grid-template-columns: 80px 1fr auto; gap: 10px; align-items: center; }
+    .result-card { display: contents; }
+    .inline-search { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+    .muted-sm { color: var(--muted); font-size: 12px; }
+    .selected-pill { display:inline-block; padding:4px 8px; border-radius:999px; background:#203a2a; border:1px solid #2d7a4b; color:#b6f4c2; font-size:12px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Dry Run: {{ episode_title }}</h1>
+
+    <section class="card">
+      <h2>Matches</h2>
+      {% if resolved %}
+        <table>
+          <thead>
+            <tr>
+              <th style="width:70px">Rank</th>
+              <th style="width:96px">Poster</th>
+              <th>Requested</th>
+              <th>Matched</th>
+              <th style="width:90px">Year</th>
+              <th style="width:90px">Score</th>
+            </tr>
+          </thead>
+          <tbody>
+          {% for r in resolved %}
+            <tr>
+              <td>#{{ r.rank }}</td>
+              <td>
+                {% if r.poster_url %}
+                  <img class="poster" src="{{ r.poster_url }}" alt="Poster for {{ r.matched }}">
+                {% endif %}
+              </td>
+              <td>{{ r.title }}</td>
+              <td>{{ r.matched }}</td>
+              <td>{{ r.year or "" }}</td>
+              <td>{{ r.score }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        <p>No matches found.</p>
+      {% endif %}
+    </section>
+
+    {% if unresolved %}
+    <section class="card warning" id="unresolvedSection">
+      <h2>Unresolved — pick the correct movie</h2>
+      <p class="muted">Search your Jellyfin library for each title below and click **Select** to include it in the playlist.</p>
+
+      <div id="unresolvedList">
+        {% for u in unresolved %}
+        <div class="card" style="margin:12px 0; padding:12px;">
+          <div>
+            <strong>#{{ u.rank }}</strong> — {{ u.title }}
+            <span id="sel-pill-{{ u.rank }}" class="selected-pill" style="display:none;"></span>
+          </div>
+          <div class="inline-search">
+            <input type="text" id="q-{{ u.rank }}" value="{{ u.title }}" style="flex:1;" />
+            <button type="button" onclick="searchJf({{ u.rank }})">Search</button>
+          </div>
+          <div id="results-{{ u.rank }}" style="margin-top:10px;"></div>
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
+    <form method="post" action="{{ url_for('create') }}" class="card" onsubmit="attachManual()">
+      <h2>Create Playlist</h2>
+      <div class="field">
+        <label>Playlist Name</label>
+        <input type="text" name="playlist_name" value="{{ suggested_name }}" required>
+      </div>
+      <div class="field checkbox">
+        <label><input type="checkbox" name="overwrite"> Overwrite existing playlist</label>
+      </div>
+
+      <!-- carry over inputs -->
+      <input type="hidden" name="user" value="{{ user }}">
+      <input type="hidden" name="page" value="{{ page }}">
+      <input type="hidden" name="library" value="{{ library }}">
+      <input type="hidden" name="threshold" value="{{ threshold }}">
+      <input type="hidden" name="reverse" value="{{ 'true' if reverse else 'false' }}">
+      <!-- manual selections go here -->
+      <input type="hidden" id="manual_ids" name="manual_ids" value="{}">
+
+      <div class="actions">
+        <a href="{{ url_for('index') }}" class="btn secondary">Back</a>
+        <button type="submit">Create Playlist</button>
+      </div>
+    </form>
+  </div>
+
+  <script>
+    // Keeps rank -> item_id mapping for manual picks
+    const manual = {};
+
+    function attachManual() {
+      document.getElementById('manual_ids').value = JSON.stringify(manual);
+    }
+
+    function fmtResult(r) {
+      const poster = r.poster_url ? `<img class="poster" src="${r.poster_url}" alt="poster">` : "";
+      const yr = r.year ? ` <span class="muted-sm">(${r.year})</span>` : "";
+      return `
+        <div class="result-card">
+          <div>${poster}</div>
+          <div><strong>${r.name}</strong>${yr}</div>
+          <div><button type="button" data-id="${r.id}" onclick="pick(this)">Select</button></div>
+        </div>`;
+    }
+
+    function pick(btn) {
+      const id = btn.getAttribute('data-id');
+      const container = btn.closest('.card');
+      const rank = container.querySelector('input[id^="q-"]').id.split('-')[1];
+      const title = container.querySelector('input[id^="q-"]').value;
+      manual[rank] = id;
+
+      const pill = document.getElementById(`sel-pill-${rank}`);
+      pill.textContent = `Selected`;
+      pill.style.display = 'inline-block';
+    }
+
+    async function searchJf(rank) {
+      const q = document.getElementById(`q-${rank}`).value.trim();
+      const user = "{{ user }}";
+      const library = "{{ library }}";
+      const resultsBox = document.getElementById(`results-${rank}`);
+      resultsBox.innerHTML = `<div class="muted">Searching...</div>`;
+      try {
+        const r = await fetch("{{ url_for('api_search') }}", {
+          method: "POST",
+          headers: {"Content-Type":"application/json"},
+          body: JSON.stringify({ user, library, q })
+        });
+        const data = await r.json();
+        if (!data.ok) {
+          resultsBox.innerHTML = `<div class="flash error">${data.error || "Error"}</div>`;
+          return;
+        }
+        if (!data.results || data.results.length === 0) {
+          resultsBox.innerHTML = `<div class="muted">No results.</div>`;
+          return;
+        }
+        resultsBox.innerHTML = `
+          <div class="results-grid">
+            ${data.results.map(fmtResult).join('')}
+          </div>
+        `;
+      } catch (e) {
+        resultsBox.innerHTML = `<div class="flash error">${e.message || e}</div>`;
+      }
+    }
+  </script>
+</body>
+</html>
